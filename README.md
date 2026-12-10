@@ -65,7 +65,7 @@ Enviar a mesma requisição de novo com a mesma `Idempotency-Key` devolve o pedi
 
 ## Como rodar
 
-Requisitos: PHP 8.3+ e Composer.
+Requisitos: PHP 8.5 e Composer.
 
 ```bash
 git clone https://github.com/Luisin07/estoque-frete-api.git
