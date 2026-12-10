@@ -1,58 +1,89 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Estoque e Frete API
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+![Testes](https://github.com/Luisin07/estoque-frete-api/actions/workflows/tests.yml/badge.svg)
 
-## About Laravel
+API REST em **Laravel** para produtos, pedidos, estoque e frete, construída a partir de dois problemas reais que corrigi em produção quando trabalhava com e-commerce:
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+1. **Estoque descontado em dobro** quando um pedido chegava duas vezes ao sistema.
+2. **Frete calculado com o peso errado**, porque a cotação usava o produto pai em vez da variação comprada.
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+Aqui os dois estão resolvidos desde a modelagem, com testes automatizados para cada regra.
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+## Funcionalidades
 
-## Learning Laravel
+- **Autenticação por token** com Laravel Sanctum (cadastro, login, logout)
+- **Produtos com variações**, cada uma com SKU, preço, peso e estoque próprios
+- **Pedidos com baixa de estoque segura**
+  - transação: se um item falhar, nada é gravado
+  - trava de linha (`lockForUpdate`) para pedidos simultâneos
+  - chave de idempotência (`Idempotency-Key`) para nunca descontar duas vezes
+- **Cotação de frete pelo peso de cada variação**, com consulta de CEP na [ViaCEP](https://viacep.com.br), peso mínimo cobrado e tabela por região
+- **16 testes automatizados** rodando no GitHub Actions a cada push
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
+## Endpoints
 
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+| Método | Rota | Autenticação | Descrição |
+| --- | --- | --- | --- |
+| POST | `/api/register` | — | Cria usuário e devolve token |
+| POST | `/api/login` | — | Login e devolve token |
+| POST | `/api/logout` | Token | Revoga o token atual |
+| GET | `/api/products` | — | Lista produtos com variações |
+| GET | `/api/products/{id}` | — | Detalha um produto |
+| POST | `/api/products` | Token | Cria produto com variações |
+| PUT | `/api/products/{id}` | Token | Atualiza produto |
+| DELETE | `/api/products/{id}` | Token | Remove produto |
+| POST | `/api/freight/quote` | — | Cota frete por CEP e itens |
+| GET | `/api/orders` | Token | Lista pedidos do usuário |
+| POST | `/api/orders` | Token + `Idempotency-Key` | Cria pedido e baixa estoque |
 
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
+### Exemplo: criar pedido
 
-## Agentic Development
+```http
+POST /api/orders
+Authorization: Bearer {token}
+Idempotency-Key: pedido-7f3a
+Content-Type: application/json
 
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
-
-```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+{ "items": [ { "variant_id": 2, "quantity": 3 } ] }
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+Enviar a mesma requisição de novo com a mesma `Idempotency-Key` devolve o pedido já criado (HTTP 200) sem descontar o estoque outra vez.
 
-## Contributing
+## Decisões técnicas
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+- **Regras de negócio em services** (`OrderService`, `FreightService`), deixando os controllers só com entrada e resposta.
+- **Idempotência em duas camadas**: busca prévia pela chave e índice único `(user_id, idempotency_key)` no banco, que barra duas requisições que chegam ao mesmo tempo.
+- **Travas sempre na mesma ordem** (`orderBy('id')`) para evitar deadlock entre pedidos.
+- **Preço gravado no item do pedido**, para o histórico não mudar quando o produto mudar de preço.
+- **Erros com o status certo**: 422 para dado inválido ou CEP inexistente, 401 sem token, 400 sem chave de idempotência, 503 quando a ViaCEP está fora do ar.
+- **APIs externas simuladas nos testes** com `Http::fake()`, sem depender de internet.
 
-## Code of Conduct
+## Limitações conhecidas
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+- O `lockForUpdate` só trava linhas de verdade em MySQL ou PostgreSQL. No SQLite, usado aqui para facilitar a execução, o banco inteiro é travado na escrita.
+- A tabela de frete é simplificada para demonstrar a regra. Em produção, o valor viria de uma transportadora (Melhor Envio, Correios).
 
-## Security Vulnerabilities
+## Como rodar
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+Requisitos: PHP 8.3+ e Composer.
 
-## License
+```bash
+git clone https://github.com/Luisin07/estoque-frete-api.git
+cd estoque-frete-api
+composer install
+cp .env.example .env
+php artisan key:generate
+php artisan migrate
+php artisan serve
+```
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+Testes:
+
+```bash
+php artisan test
+```
+
+## Autor
+
+**Luis Otávio Santini Feitosa**: estudante de Ciência da Computação na FIAP
+[LinkedIn](https://www.linkedin.com/in/luis-santini) · [GitHub](https://github.com/Luisin07)
