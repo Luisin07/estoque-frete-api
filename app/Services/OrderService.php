@@ -78,12 +78,38 @@ class OrderService
             return [$this->find($user, $idempotencyKey), false];
         }
 
-        return [$order->load('items'), true];
+        return [$order->load('items.variant:id,sku'), true];
+    }
+
+    public function cancel(User $user, int $orderId): Order
+    {
+        return DB::transaction(function () use ($user, $orderId) {
+            // ===== BLOCO 1: trava_pedido (impede devolução dupla simultânea) =====
+            $order = Order::where('user_id', $user->id)
+                ->whereKey($orderId)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            // ===== BLOCO 2: ja_cancelado (idempotente, não devolve de novo) =====
+            if ($order->isCancelled()) {
+                return $order->load('items.variant:id,sku');
+            }
+
+            // ===== BLOCO 3: devolve_estoque_e_marca_cancelado =====
+            foreach ($order->items as $item) {
+                ProductVariant::whereKey($item->product_variant_id)
+                    ->increment('stock', $item->quantity);
+            }
+
+            $order->update(['status' => Order::STATUS_CANCELLED]);
+
+            return $order->load('items.variant:id,sku');
+        });
     }
 
     private function find(User $user, string $idempotencyKey): ?Order
     {
-        return Order::with('items')
+        return Order::with('items.variant:id,sku')
             ->where('user_id', $user->id)
             ->where('idempotency_key', $idempotencyKey)
             ->first();

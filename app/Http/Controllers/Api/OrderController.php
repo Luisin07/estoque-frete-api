@@ -37,4 +37,10 @@ class OrderController extends Controller
 
         return response()->json($order, $created ? 201 : 200);
     }
+
+    // ===== BLOCO 1: cancela_pedido (idempotente, devolve estoque uma vez) =====
+    public function cancel(Request $request, int $order, OrderService $orders)
+    {
+        return response()->json($orders->cancel($request->user(), $order));
+    }
 }

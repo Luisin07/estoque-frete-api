@@ -81,4 +81,59 @@ class OrderTest extends TestCase
         $this->postJson('/api/orders', ['items' => [['variant_id' => $variante->id, 'quantity' => 1]]])
             ->assertStatus(400);
     }
+
+    // ===== BLOCO 1: cancelamento_e_resposta (rota usada pela API Java) =====
+    private function criarPedido(ProductVariant $variante, int $quantidade, string $chave): array
+    {
+        return $this->withHeader('Idempotency-Key', $chave)
+            ->postJson('/api/orders', ['items' => [['variant_id' => $variante->id, 'quantity' => $quantidade]]])
+            ->assertCreated()
+            ->json();
+    }
+
+    public function test_resposta_traz_status_e_sku(): void
+    {
+        $variante = $this->variante(10);
+
+        $this->withHeader('Idempotency-Key', 'pedido-sku')
+            ->postJson('/api/orders', ['items' => [['variant_id' => $variante->id, 'quantity' => 1]]])
+            ->assertCreated()
+            ->assertJsonPath('status', 'placed')
+            ->assertJsonPath('items.0.variant.sku', 'CAM-M');
+    }
+
+    public function test_cancelar_devolve_estoque(): void
+    {
+        $variante = $this->variante(10);
+        $pedido = $this->criarPedido($variante, 3, 'pedido-cancelar');
+
+        $this->postJson("/api/orders/{$pedido['id']}/cancel")
+            ->assertOk()
+            ->assertJsonPath('status', 'cancelled');
+
+        $this->assertSame(10, $variante->fresh()->stock);
+    }
+
+    public function test_cancelar_duas_vezes_devolve_uma_vez_so(): void
+    {
+        $variante = $this->variante(10);
+        $pedido = $this->criarPedido($variante, 3, 'pedido-cancelar-duas-vezes');
+
+        $this->postJson("/api/orders/{$pedido['id']}/cancel")->assertOk();
+        $this->postJson("/api/orders/{$pedido['id']}/cancel")->assertOk();
+
+        $this->assertSame(10, $variante->fresh()->stock);
+    }
+
+    public function test_nao_cancela_pedido_de_outro_usuario(): void
+    {
+        $variante = $this->variante(10);
+        $pedido = $this->criarPedido($variante, 3, 'pedido-de-outro');
+
+        Sanctum::actingAs(User::factory()->create());
+
+        $this->postJson("/api/orders/{$pedido['id']}/cancel")->assertNotFound();
+
+        $this->assertSame(7, $variante->fresh()->stock);
+    }
 }
